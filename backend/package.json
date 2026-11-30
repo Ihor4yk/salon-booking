@@ -15,6 +15,8 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/keyvault-secrets": "^4.12.0",
     "@fastify/cors": "^11.4.3",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
