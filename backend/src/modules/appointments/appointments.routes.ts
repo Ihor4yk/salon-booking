@@ -7,6 +7,7 @@ import {
   AppointmentStatusConflictError,
   AppointmentTimeConflictError,
   createAppointment,
+  getAppointmentsForDay,
   updateAppointmentStatus,
 } from './appointments.service.js';
 
@@ -24,6 +25,13 @@ type UpdateAppointmentStatusBody = {
 type AppointmentParams = {
   id: string;
 };
+
+type GetAppointmentsQuery = {
+  masterId: string;
+  date: string;
+};
+
+const KYIV_TIME_ZONE = 'Europe/Kyiv';
 
 const createAppointmentBodySchema = {
   type: 'object',
@@ -77,6 +85,16 @@ const appointmentParamsSchema = {
   required: ['id'],
   properties: {
     id: { type: 'string', format: 'uuid' },
+  },
+} as const;
+
+const getAppointmentsQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['masterId', 'date'],
+  properties: {
+    masterId: { type: 'string', format: 'uuid' },
+    date: { type: 'string', format: 'date' },
   },
 } as const;
 
@@ -273,6 +291,101 @@ export const appointmentsRoutes: FastifyPluginAsync = async (fastify) => {
           return reply.code(409).send({
             code: 'APPOINTMENT_STATUS_CONFLICT',
             message: 'Only booked appointments can change status.',
+          });
+        }
+
+        throw error;
+      }
+    },
+  );
+
+  fastify.get<{ Querystring: GetAppointmentsQuery }>(
+    '/appointments',
+    {
+      schema: {
+        querystring: getAppointmentsQuerySchema,
+        response: {
+          200: {
+            type: 'array',
+            items: createdAppointmentSchema,
+          },
+        },
+      },
+      preValidation: async (request, reply) => {
+        if (
+          !request.query ||
+          typeof request.query !== 'object' ||
+          Array.isArray(request.query)
+        ) {
+          return;
+        }
+
+        const hasUnknownProperty = Object.keys(request.query).some(
+          (property) =>
+            !Object.hasOwn(getAppointmentsQuerySchema.properties, property),
+        );
+
+        if (hasUnknownProperty) {
+          return reply.code(400).send({
+            code: 'UNKNOWN_QUERY_PARAMETERS',
+            message: 'Request contains unknown query parameters.',
+          });
+        }
+      },
+    },
+    async (request, reply) => {
+      const db = request.server.db;
+
+      if (!db) {
+        return reply.code(500).send({
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database client is not configured.',
+        });
+      }
+
+      const salonId = request.salonId;
+
+      if (!salonId) {
+        return reply.code(400).send({
+          code: 'SALON_ID_REQUIRED',
+          message: 'X-Salon-Id header is required.',
+        });
+      }
+
+      const { masterId, date } = request.query;
+      const parsedDay =
+        /^\d{4}-\d{2}-\d{2}$/.test(date)
+          ? DateTime.fromISO(date, { zone: KYIV_TIME_ZONE })
+          : undefined;
+
+      if (!parsedDay?.isValid || parsedDay.toISODate() !== date) {
+        return reply.code(400).send({
+          code: 'INVALID_APPOINTMENT_DATE',
+          message: 'date must be a valid calendar date in YYYY-MM-DD format.',
+        });
+      }
+
+      const dayStart = parsedDay.startOf('day').toUTC().toJSDate();
+      const dayEnd = parsedDay
+        .plus({ days: 1 })
+        .startOf('day')
+        .toUTC()
+        .toJSDate();
+
+      try {
+        const appointments = await getAppointmentsForDay(db, {
+          salonId,
+          masterId,
+          dayStart,
+          dayEnd,
+        });
+
+        return reply.code(200).send(appointments);
+      } catch (error) {
+        if (error instanceof AppointmentMasterNotFoundError) {
+          return reply.code(404).send({
+            code: 'MASTER_NOT_FOUND',
+            message: 'Master was not found for this salon.',
           });
         }
 

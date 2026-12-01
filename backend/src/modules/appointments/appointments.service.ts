@@ -252,3 +252,41 @@ export async function updateAppointmentStatus(
     { isolationLevel: 'read committed' },
   );
 }
+
+export async function getAppointmentsForDay(
+  db: DatabaseClient['db'],
+  input: {
+    salonId: string;
+    masterId: string;
+    dayStart: Date;
+    dayEnd: Date;
+  },
+) {
+  const [master] = await db
+    .select({ id: masters.id })
+    .from(masters)
+    .where(
+      and(
+        eq(masters.id, input.masterId),
+        eq(masters.salonId, input.salonId),
+      ),
+    )
+    .limit(1);
+
+  if (!master) {
+    throw new AppointmentMasterNotFoundError();
+  }
+
+  return db
+    .select()
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.salonId, input.salonId),
+        eq(appointments.masterId, input.masterId),
+        lt(appointments.startsAt, input.dayEnd),
+        gt(appointments.endsAt, input.dayStart),
+      ),
+    )
+    .orderBy(asc(appointments.startsAt));
+}

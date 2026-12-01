@@ -101,16 +101,35 @@ describe('POST /appointments', () => {
     });
   }
 
+  function getAppointments(
+    queryMasterId = masterId,
+    date = '2026-01-15',
+    requestSalonId = salonId,
+  ) {
+    const query = new URLSearchParams({
+      masterId: queryMasterId,
+      date,
+    });
+
+    return app.inject({
+      method: 'GET',
+      url: `/appointments?${query.toString()}`,
+      headers: { 'x-salon-id': requestSalonId },
+    });
+  }
+
   async function seedAppointment(
     startsAt: string,
     endsAt: string,
     status: AppointmentStatus = 'booked',
+    targetSalonId = salonId,
+    targetMasterId = masterId,
   ): Promise<string> {
     const [appointment] = await database.db
       .insert(appointments)
       .values({
-        salonId,
-        masterId,
+        salonId: targetSalonId,
+        masterId: targetMasterId,
         startsAt: new Date(startsAt),
         endsAt: new Date(endsAt),
         priceCents: 15000,
@@ -609,5 +628,240 @@ describe('POST /appointments', () => {
       successfulResponse.json<{ status: string }>().status,
     );
     expect(['done', 'cancelled']).toContain(persistedStatus);
+  });
+
+  it('returns appointments for the requested master and Kyiv calendar day', async () => {
+    const appointmentId = await seedAppointment(
+      '2026-01-15T10:00:00Z',
+      '2026-01-15T11:00:00Z',
+    );
+    await seedAppointment(
+      '2026-01-16T10:00:00Z',
+      '2026-01-16T11:00:00Z',
+    );
+    const response = await getAppointments();
+    const results = response.json<Array<{ id: string; masterId: string }>>();
+
+    expect(response.statusCode).toBe(200);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ id: appointmentId, masterId });
+  });
+
+  it('does not return appointments belonging to another master', async () => {
+    const otherMasterId = randomUUID();
+    await database.db.insert(masters).values({
+      id: otherMasterId,
+      salonId,
+      name: 'Another integration master',
+    });
+    const otherMasterAppointmentId = await seedAppointment(
+      '2026-01-15T10:00:00Z',
+      '2026-01-15T11:00:00Z',
+      'booked',
+      salonId,
+      otherMasterId,
+    );
+    const response = await getAppointments();
+    const results = response.json<Array<{ id: string; masterId: string }>>();
+
+    expect(response.statusCode).toBe(200);
+    expect(results).toEqual([]);
+    expect(results.map((appointment) => appointment.id)).not.toContain(
+      otherMasterAppointmentId,
+    );
+  });
+
+  it('does not disclose appointments through another salon context', async () => {
+    const otherTenant = await createTenant();
+    const otherAppointmentId = await seedAppointment(
+      '2026-01-15T10:00:00Z',
+      '2026-01-15T11:00:00Z',
+      'booked',
+      otherTenant.salonId,
+      otherTenant.masterId,
+    );
+    const response = await getAppointments(
+      masterId,
+      '2026-01-15',
+      otherTenant.salonId,
+    );
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'MASTER_NOT_FOUND' });
+    expect(response.body).not.toContain(otherAppointmentId);
+  });
+
+  it('returns booked, done, and cancelled appointments', async () => {
+    const bookedId = await seedAppointment(
+      '2026-01-15T08:00:00Z',
+      '2026-01-15T09:00:00Z',
+      'booked',
+    );
+    const doneId = await seedAppointment(
+      '2026-01-15T10:00:00Z',
+      '2026-01-15T11:00:00Z',
+      'done',
+    );
+    const cancelledId = await seedAppointment(
+      '2026-01-15T12:00:00Z',
+      '2026-01-15T13:00:00Z',
+      'cancelled',
+    );
+    const response = await getAppointments();
+    const results = response.json<
+      Array<{ id: string; status: AppointmentStatus }>
+    >();
+
+    expect(response.statusCode).toBe(200);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: bookedId, status: 'booked' }),
+        expect.objectContaining({ id: doneId, status: 'done' }),
+        expect.objectContaining({ id: cancelledId, status: 'cancelled' }),
+      ]),
+    );
+    expect(results).toHaveLength(3);
+  });
+
+  it('sorts appointments by startsAt in ascending order', async () => {
+    const laterId = await seedAppointment(
+      '2026-01-15T15:00:00Z',
+      '2026-01-15T16:00:00Z',
+    );
+    const earlierId = await seedAppointment(
+      '2026-01-15T08:00:00Z',
+      '2026-01-15T09:00:00Z',
+    );
+    const middleId = await seedAppointment(
+      '2026-01-15T12:00:00Z',
+      '2026-01-15T13:00:00Z',
+    );
+    const response = await getAppointments();
+    const results = response.json<Array<{ id: string; startsAt: string }>>();
+
+    expect(response.statusCode).toBe(200);
+    expect(results.map((appointment) => appointment.id)).toEqual([
+      earlierId,
+      middleId,
+      laterId,
+    ]);
+    expect(results.map((appointment) => Date.parse(appointment.startsAt))).toEqual(
+      [
+        Date.parse('2026-01-15T08:00:00Z'),
+        Date.parse('2026-01-15T12:00:00Z'),
+        Date.parse('2026-01-15T15:00:00Z'),
+      ],
+    );
+  });
+
+  it('includes an appointment that starts the previous day and overlaps the selected day', async () => {
+    const overlappingAppointmentId = await seedAppointment(
+      '2026-01-14T21:30:00Z',
+      '2026-01-14T22:30:00Z',
+    );
+    const response = await getAppointments();
+    const results = response.json<Array<{ id: string }>>();
+
+    expect(response.statusCode).toBe(200);
+    expect(results.map((appointment) => appointment.id)).toContain(
+      overlappingAppointmentId,
+    );
+  });
+
+  it('excludes an appointment that ended before the selected day began', async () => {
+    const endedAppointmentId = await seedAppointment(
+      '2026-01-14T20:00:00Z',
+      '2026-01-14T21:59:00Z',
+    );
+    const response = await getAppointments();
+    const results = response.json<Array<{ id: string }>>();
+
+    expect(response.statusCode).toBe(200);
+    expect(results.map((appointment) => appointment.id)).not.toContain(
+      endedAppointmentId,
+    );
+  });
+
+  it('rejects a malformed masterId query parameter', async () => {
+    const response = await getAppointments('not-a-uuid');
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).not.toBeInstanceOf(Array);
+  });
+
+  it.each(['2026-2-01', '2026-02-30', 'not-a-date'])(
+    'rejects invalid date query %s',
+    async (date) => {
+      const response = await getAppointments(masterId, date);
+
+      expect(response.statusCode).toBe(400);
+    },
+  );
+
+  it('rejects unknown query parameters', async () => {
+    const query = new URLSearchParams({
+      masterId,
+      date: '2026-01-15',
+      status: 'booked',
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: `/appointments?${query.toString()}`,
+      headers: { 'x-salon-id': salonId },
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('returns 404 for a master that does not exist', async () => {
+    const response = await getAppointments(randomUUID());
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'MASTER_NOT_FOUND' });
+  });
+
+  it('returns 404 for a master belonging to another salon', async () => {
+    const otherTenant = await createTenant();
+    const response = await getAppointments(
+      otherTenant.masterId,
+      '2026-01-15',
+      salonId,
+    );
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'MASTER_NOT_FOUND' });
+    expect(response.body).not.toContain(otherTenant.masterId);
+  });
+
+  it('rejects a request without X-Salon-Id', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/appointments?${new URLSearchParams({
+        masterId,
+        date: '2026-01-15',
+      }).toString()}`,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'SALON_ID_REQUIRED' });
+  });
+
+  it('uses the 23-hour Europe/Kyiv calendar-day boundary on DST spring forward', async () => {
+    const overlappingAppointmentId = await seedAppointment(
+      '2026-03-29T23:30:00+03:00',
+      '2026-03-30T00:30:00+03:00',
+    );
+    const startsAtDayEndId = await seedAppointment(
+      '2026-03-30T00:00:00+03:00',
+      '2026-03-30T00:30:00+03:00',
+    );
+    const response = await getAppointments(masterId, '2026-03-29');
+    const results = response.json<Array<{ id: string; startsAt: string }>>();
+    const resultIds = results.map((appointment) => appointment.id);
+
+    expect(response.statusCode).toBe(200);
+    expect(resultIds).toContain(overlappingAppointmentId);
+    expect(resultIds).not.toContain(startsAtDayEndId);
+    expect(results).toHaveLength(1);
   });
 });
