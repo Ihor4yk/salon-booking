@@ -1,5 +1,6 @@
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import type { DatabaseClient } from './db/client.js';
+import { appointmentsRoutes } from './modules/appointments/appointments.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
 import { registerSalonContext } from './plugins/salon-context.plugin.js';
 
@@ -21,6 +22,7 @@ export function buildApp(options: BuildAppOptions = {}) {
   }
 
   app.register(healthRoutes);
+  app.register(appointmentsRoutes);
 
   return app;
 }
