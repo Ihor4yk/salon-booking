@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { buildApp } from '../src/app.js';
 import { createDatabaseClient } from '../src/db/client.js';
 import { appointments } from '../src/db/schema/appointments.js';
@@ -88,6 +88,19 @@ describe('POST /appointments', () => {
     });
   }
 
+  function patchStatus(
+    appointmentId: string,
+    status: string,
+    requestSalonId = salonId,
+  ) {
+    return app.inject({
+      method: 'PATCH',
+      url: `/appointments/${appointmentId}/status`,
+      headers: { 'x-salon-id': requestSalonId },
+      payload: { status },
+    });
+  }
+
   async function seedAppointment(
     startsAt: string,
     endsAt: string,
@@ -110,6 +123,48 @@ describe('POST /appointments', () => {
     }
 
     return appointment.id;
+  }
+
+  async function seedStatusAppointment(
+    status: AppointmentStatus,
+    targetSalonId = salonId,
+    targetMasterId = masterId,
+  ): Promise<string> {
+    const [appointment] = await database.db
+      .insert(appointments)
+      .values({
+        salonId: targetSalonId,
+        masterId: targetMasterId,
+        startsAt: new Date('2026-01-15T10:00:00Z'),
+        endsAt: new Date('2026-01-15T11:00:00Z'),
+        priceCents: 15000,
+        status,
+      })
+      .returning({ id: appointments.id });
+
+    if (!appointment) {
+      throw new Error('Failed to seed a status integration appointment.');
+    }
+
+    return appointment.id;
+  }
+
+  async function readAppointmentStatus(
+    appointmentId: string,
+    targetSalonId = salonId,
+  ): Promise<AppointmentStatus | undefined> {
+    const [appointment] = await database.db
+      .select({ status: appointments.status })
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.id, appointmentId),
+          eq(appointments.salonId, targetSalonId),
+        ),
+      )
+      .limit(1);
+
+    return appointment?.status;
   }
 
   it('creates an appointment and returns 201', async () => {
@@ -427,5 +482,132 @@ describe('POST /appointments', () => {
         .map((response) => response.json<{ code?: string }>().code)
         .filter((code) => code === 'DAILY_LIMIT_EXCEEDED'),
     ).toHaveLength(1);
+  });
+
+  it('updates booked appointments to done and persists the status', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await patchStatus(appointmentId, 'done');
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id: appointmentId, status: 'done' });
+    expect(await readAppointmentStatus(appointmentId)).toBe('done');
+  });
+
+  it('updates booked appointments to cancelled and persists the status', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await patchStatus(appointmentId, 'cancelled');
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      id: appointmentId,
+      status: 'cancelled',
+    });
+    expect(await readAppointmentStatus(appointmentId)).toBe('cancelled');
+  });
+
+  it.each([
+    ['done', 'cancelled'],
+    ['cancelled', 'done'],
+    ['done', 'done'],
+  ] as const)(
+    'rejects status transition %s to %s',
+    async (initialStatus, requestedStatus) => {
+      const appointmentId = await seedStatusAppointment(initialStatus);
+      const response = await patchStatus(appointmentId, requestedStatus);
+
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({
+        code: 'APPOINTMENT_STATUS_CONFLICT',
+      });
+      expect(await readAppointmentStatus(appointmentId)).toBe(initialStatus);
+    },
+  );
+
+  it('rejects a malformed appointment UUID and leaves the appointment unchanged', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await patchStatus('not-a-uuid', 'done');
+
+    expect(response.statusCode).toBe(400);
+    expect(await readAppointmentStatus(appointmentId)).toBe('booked');
+  });
+
+  it('rejects a status other than done or cancelled', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await patchStatus(appointmentId, 'booked');
+
+    expect(response.statusCode).toBe(400);
+    expect(await readAppointmentStatus(appointmentId)).toBe('booked');
+  });
+
+  it('rejects unknown status body properties', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/appointments/${appointmentId}/status`,
+      headers: { 'x-salon-id': salonId },
+      payload: { status: 'done', unexpected: true },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(await readAppointmentStatus(appointmentId)).toBe('booked');
+  });
+
+  it('returns 404 for a nonexistent appointment', async () => {
+    const appointmentId = randomUUID();
+    const response = await patchStatus(appointmentId, 'done');
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'APPOINTMENT_NOT_FOUND' });
+    expect(await readAppointmentStatus(appointmentId)).toBeUndefined();
+  });
+
+  it('returns 404 and does not change an appointment from another salon', async () => {
+    const otherTenant = await createTenant();
+    const appointmentId = await seedStatusAppointment(
+      'booked',
+      otherTenant.salonId,
+      otherTenant.masterId,
+    );
+    const response = await patchStatus(appointmentId, 'done');
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'APPOINTMENT_NOT_FOUND' });
+    expect(
+      await readAppointmentStatus(appointmentId, otherTenant.salonId),
+    ).toBe('booked');
+  });
+
+  it('rejects a missing X-Salon-Id and leaves the appointment unchanged', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/appointments/${appointmentId}/status`,
+      payload: { status: 'done' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(await readAppointmentStatus(appointmentId)).toBe('booked');
+  });
+
+  it('allows only one concurrent status transition and persists the winner', async () => {
+    const appointmentId = await seedStatusAppointment('booked');
+    const [doneResponse, cancelledResponse] = await Promise.all([
+      patchStatus(appointmentId, 'done'),
+      patchStatus(appointmentId, 'cancelled'),
+    ]);
+
+    expect([doneResponse.statusCode, cancelledResponse.statusCode].sort()).toEqual([
+      200,
+      409,
+    ]);
+
+    const persistedStatus = await readAppointmentStatus(appointmentId);
+    const successfulResponse =
+      doneResponse.statusCode === 200 ? doneResponse : cancelledResponse;
+
+    expect(persistedStatus).toBe(
+      successfulResponse.json<{ status: string }>().status,
+    );
+    expect(['done', 'cancelled']).toContain(persistedStatus);
   });
 });

@@ -3,8 +3,11 @@ import type { FastifyPluginAsync } from 'fastify';
 import {
   AppointmentDailyLimitExceededError,
   AppointmentMasterNotFoundError,
+  AppointmentNotFoundError,
+  AppointmentStatusConflictError,
   AppointmentTimeConflictError,
   createAppointment,
+  updateAppointmentStatus,
 } from './appointments.service.js';
 
 type CreateAppointmentBody = {
@@ -12,6 +15,14 @@ type CreateAppointmentBody = {
   startsAt: string;
   endsAt: string;
   priceCents: number;
+};
+
+type UpdateAppointmentStatusBody = {
+  status: 'done' | 'cancelled';
+};
+
+type AppointmentParams = {
+  id: string;
 };
 
 const createAppointmentBodySchema = {
@@ -48,6 +59,24 @@ const createdAppointmentSchema = {
     priceCents: { type: 'integer' },
     status: { type: 'string', enum: ['booked', 'done', 'cancelled'] },
     createdAt: { type: 'string', format: 'date-time' },
+  },
+} as const;
+
+const updateAppointmentStatusBodySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status'],
+  properties: {
+    status: { type: 'string', enum: ['done', 'cancelled'] },
+  },
+} as const;
+
+const appointmentParamsSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: {
+    id: { type: 'string', format: 'uuid' },
   },
 } as const;
 
@@ -162,6 +191,88 @@ export const appointmentsRoutes: FastifyPluginAsync = async (fastify) => {
             code: 'DAILY_LIMIT_EXCEEDED',
             message:
               'The master cannot have more than 8 hours of appointments per day.',
+          });
+        }
+
+        throw error;
+      }
+    },
+  );
+
+  fastify.patch<{
+    Params: AppointmentParams;
+    Body: UpdateAppointmentStatusBody;
+  }>(
+    '/appointments/:id/status',
+    {
+      schema: {
+        params: appointmentParamsSchema,
+        body: updateAppointmentStatusBodySchema,
+        response: {
+          200: createdAppointmentSchema,
+        },
+      },
+      preValidation: async (request, reply) => {
+        if (
+          !request.body ||
+          typeof request.body !== 'object' ||
+          Array.isArray(request.body)
+        ) {
+          return;
+        }
+
+        const hasUnknownProperty = Object.keys(request.body).some(
+          (property) =>
+            !Object.hasOwn(updateAppointmentStatusBodySchema.properties, property),
+        );
+
+        if (hasUnknownProperty) {
+          return reply.code(400).send({
+            code: 'UNKNOWN_BODY_PROPERTIES',
+            message: 'Request body contains unknown properties.',
+          });
+        }
+      },
+    },
+    async (request, reply) => {
+      const db = request.server.db;
+
+      if (!db) {
+        return reply.code(500).send({
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Database client is not configured.',
+        });
+      }
+
+      const salonId = request.salonId;
+
+      if (!salonId) {
+        return reply.code(400).send({
+          code: 'SALON_ID_REQUIRED',
+          message: 'X-Salon-Id header is required.',
+        });
+      }
+
+      try {
+        const appointment = await updateAppointmentStatus(db, {
+          appointmentId: request.params.id,
+          salonId,
+          status: request.body.status,
+        });
+
+        return reply.code(200).send(appointment);
+      } catch (error) {
+        if (error instanceof AppointmentNotFoundError) {
+          return reply.code(404).send({
+            code: 'APPOINTMENT_NOT_FOUND',
+            message: 'Appointment was not found for this salon.',
+          });
+        }
+
+        if (error instanceof AppointmentStatusConflictError) {
+          return reply.code(409).send({
+            code: 'APPOINTMENT_STATUS_CONFLICT',
+            message: 'Only booked appointments can change status.',
           });
         }
 

@@ -15,6 +15,8 @@ export type CreateAppointmentInput = {
   priceCents: number;
 };
 
+export type AppointmentStatusUpdate = 'done' | 'cancelled';
+
 export class AppointmentMasterNotFoundError extends Error {
   constructor() {
     super('Master was not found for the requested salon.');
@@ -33,6 +35,20 @@ export class AppointmentDailyLimitExceededError extends Error {
   constructor() {
     super('The master cannot have more than 8 hours of appointments per day.');
     this.name = 'AppointmentDailyLimitExceededError';
+  }
+}
+
+export class AppointmentNotFoundError extends Error {
+  constructor() {
+    super('Appointment was not found for the requested salon.');
+    this.name = 'AppointmentNotFoundError';
+  }
+}
+
+export class AppointmentStatusConflictError extends Error {
+  constructor() {
+    super('Only booked appointments can change status.');
+    this.name = 'AppointmentStatusConflictError';
   }
 }
 
@@ -182,6 +198,56 @@ export async function createAppointment(
       }
 
       return appointment;
+    },
+    { isolationLevel: 'read committed' },
+  );
+}
+
+export async function updateAppointmentStatus(
+  db: DatabaseClient['db'],
+  input: {
+    appointmentId: string;
+    salonId: string;
+    status: AppointmentStatusUpdate;
+  },
+) {
+  return db.transaction(
+    async (tx) => {
+      const [appointment] = await tx
+        .select()
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.id, input.appointmentId),
+            eq(appointments.salonId, input.salonId),
+          ),
+        )
+        .for('update');
+
+      if (!appointment) {
+        throw new AppointmentNotFoundError();
+      }
+
+      if (appointment.status !== 'booked') {
+        throw new AppointmentStatusConflictError();
+      }
+
+      const [updatedAppointment] = await tx
+        .update(appointments)
+        .set({ status: input.status })
+        .where(
+          and(
+            eq(appointments.id, input.appointmentId),
+            eq(appointments.salonId, input.salonId),
+          ),
+        )
+        .returning();
+
+      if (!updatedAppointment) {
+        throw new AppointmentNotFoundError();
+      }
+
+      return updatedAppointment;
     },
     { isolationLevel: 'read committed' },
   );
