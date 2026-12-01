@@ -2,6 +2,7 @@ import Fastify, { type FastifyServerOptions } from 'fastify';
 import type { DatabaseClient } from './db/client.js';
 import { appointmentsRoutes } from './modules/appointments/appointments.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
+import { reportsRoutes } from './modules/reports/reports.routes.js';
 import { registerSalonContext } from './plugins/salon-context.plugin.js';
 
 export type BuildAppOptions = FastifyServerOptions & {
@@ -23,6 +24,7 @@ export function buildApp(options: BuildAppOptions = {}) {
 
   app.register(healthRoutes);
   app.register(appointmentsRoutes);
+  app.register(reportsRoutes);
 
   return app;
 }
