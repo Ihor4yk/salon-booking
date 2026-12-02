@@ -3,3 +3,5 @@ packages:
   - "frontend"
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - vite@8.4.1
