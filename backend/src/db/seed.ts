@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { createDatabaseClient } from './client.js';
 import { masters } from './schema/masters.js';
 import { salons } from './schema/salons.js';
@@ -10,17 +11,17 @@ const demoSalon = {
 const demoMasters = [
   {
     id: '20000000-0000-4000-8000-000000000001',
-    name: 'Olena Kovalenko',
+    name: 'Олена Коваленко',
     salonId: demoSalon.id,
   },
   {
     id: '20000000-0000-4000-8000-000000000002',
-    name: 'Andrii Shevchenko',
+    name: 'Андрій Шевченко',
     salonId: demoSalon.id,
   },
   {
     id: '20000000-0000-4000-8000-000000000003',
-    name: 'Maria Bondar',
+    name: 'Марія Бондар',
     salonId: demoSalon.id,
   },
 ];
@@ -43,8 +44,9 @@ if (database) {
       await transaction
         .insert(masters)
         .values(demoMasters)
-        .onConflictDoNothing({
+        .onConflictDoUpdate({
           target: [masters.salonId, masters.id],
+          set: { name: sql`excluded.name` },
         });
     });
 
