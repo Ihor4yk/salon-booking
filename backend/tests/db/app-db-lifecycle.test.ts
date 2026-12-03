@@ -14,7 +14,7 @@ describe('Fastify database lifecycle', () => {
         const result = await database.pool.query<{ current_database: string }>(
           'SELECT current_database()',
         );
-        expect(result.rows[0]?.current_database).toBe('salon_booking');
+        expect(result.rows[0]?.current_database).toBe('salon_booking_test');
 
         await app.close();
         appClosed = true;

@@ -12,7 +12,7 @@ describe('database client', () => {
         const result = await pool.query<{ current_database: string }>(
           'SELECT current_database()',
         );
-        expect(result.rows[0]?.current_database).toBe('salon_booking');
+        expect(result.rows[0]?.current_database).toBe('salon_booking_test');
 
         const salonRows = await db
           .select({ id: salons.id })

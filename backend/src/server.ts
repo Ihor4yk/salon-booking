@@ -8,7 +8,7 @@ let app: ReturnType<typeof buildApp> | undefined;
 try {
   database = await createDatabaseClient();
   app = buildApp({ logger: true, database });
-  const port = Number(process.env['PORT'] ?? 3000);
+  const port = Number(process.env['PORT'] ?? 3001);
 
   await app.listen({ port, host: '0.0.0.0' });
 } catch (error) {

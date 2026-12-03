@@ -41,7 +41,7 @@ const createAppointmentBodySchema = {
     masterId: { type: 'string', format: 'uuid' },
     startsAt: { type: 'string', format: 'date-time' },
     endsAt: { type: 'string', format: 'date-time' },
-    priceCents: { type: 'integer', minimum: 0 },
+    priceCents: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
   },
 } as const;
 

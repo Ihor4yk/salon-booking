@@ -208,6 +208,16 @@ describe('POST /appointments', () => {
     );
   });
 
+  it.each([0, 2_147_483_647])(
+    'creates an appointment with priceCents %i',
+    async (priceCents) => {
+      const response = await post(makeBody({ priceCents }));
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({ priceCents });
+    },
+  );
+
   it.each(['unexpected', 'toString'])(
     'rejects unknown body property %s',
     async (property) => {
@@ -241,6 +251,12 @@ describe('POST /appointments', () => {
 
   it('rejects a negative price', async () => {
     const response = await post(makeBody({ priceCents: -1 }));
+
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('rejects a price above the PostgreSQL INTEGER maximum', async () => {
+    const response = await post(makeBody({ priceCents: 2_147_483_648 }));
 
     expect(response.statusCode).toBe(400);
   });
